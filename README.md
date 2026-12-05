@@ -27,6 +27,11 @@ over 22 features of each game's 14-day history:
   separate games that keep players from games that flash and fade.
 - **Age and distance** — days since release and how far the game still is
   from 100,000 visits at its recent pace.
+- **Relative features** — a game's slope minus the week's median slope over
+  eligible games, and its log level minus the week's median log level.
+  Platform drift differs by week type, so an absolute slope confounds the
+  week's drift with the game's own momentum; measuring each game against
+  its week's median isolates the game's own signal.
 
 The **week type** is read off the platform's own drift (total daily visits
 on the last day vs the first day across all games): a falling platform means
@@ -35,9 +40,11 @@ platform means a quiet week (3 picks); a rising one a normal week (6
 picks); a surging one a viral week (10 picks).
 
 On the 12 practice snapshots the program scores **76/100 dev points**
-(leave-one-snapshot-out: 6.84/12 — viral weeks 0.45–0.85, normal weeks
-0.30–0.54, one quiet week 0.70, and all three no-breakout weeks correctly
-answered with an empty list).
+(leave-one-snapshot-out: 6.827/12 — viral weeks 0.45–0.86, normal weeks
+0.27–0.54, one quiet week 0.70, and all three no-breakout weeks correctly
+answered with an empty list). Quiet weeks remain the weak spot: some
+breakouts there are indistinguishable from similar non-breakouts in the
+simulation, which caps the achievable score.
 
 ## Run it
 
