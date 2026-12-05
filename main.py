@@ -10,22 +10,41 @@ How it works
 The hidden snapshots are simulated, so the forecaster is fitted on the kit's
 12 public practice snapshots (2,325 eligible games, 68 breakouts) rather than
 on real Roblox data: names, creators, ids and dates carry no signal in the
-simulation. The model is a logistic regression over 22 features of each
+simulation. The model is a logistic regression over 24 features of each
 game's 14-day history (recent level, log-linear growth slope with +10
 smoothing so one-day spikes on tiny counts cannot explode it, sustained
 climb vs single-spike shape, favorites share and session length as staying
 power, age, and how far the game still is from 100k), plus three week-level
-features. The week type is read off the platform's own drift (total daily
-visits on the last day vs the first day across all games): a falling
-platform means a week where nothing broke out, so the answer is the empty
-list; a flat platform means a quiet week (3 picks); a rising one a normal
-week (6 picks); a surging one a viral week (10 picks). Picks are the
-eligible games with the highest breakout probability, in that order.
+features. Two of the 24 are relative to the week itself, added in a revision
+pass: a game's slope minus the week's median slope, and its log level minus
+the week's median log level over eligible games. The platform drifts up in
+viral weeks and down in quiet ones, so an absolute slope confounds the
+week's drift with the game's own momentum; the relative features isolate
+the game's own momentum, which is what has to carry it past 100k. The
+week type is read off the platform's own drift (total daily visits on the
+last day vs the first day across all games): a falling platform means a
+week where nothing broke out, so the answer is the empty list; a flat
+platform means a quiet week (3 picks); a rising one a normal week (6
+picks); a surging one a viral week (10 picks). Picks are the eligible
+games with the highest breakout probability, in that order.
 
-Fitted on the 12 practice snapshots the model scores 6.84/12 in
-leave-one-snapshot-out checks (viral weeks 0.45-0.85, normal weeks
-0.30-0.54, one quiet week 0.70, and all three no-breakout weeks correctly
-answered with an empty list).
+Fitted on the 12 practice snapshots the model scores 6.83/12 in
+leave-one-snapshot-out checks with the two relative features, against
+6.74/12 without them under the same fitter (viral weeks 0.64-0.86, normal
+weeks 0.26-0.54, one quiet week 0.70, and all three no-breakout weeks
+correctly answered with an empty list). Quiet weeks stay the weak spot:
+two of their three breakouts sit below the top 3, and one quiet week's
+breakouts rank 9th and 114th, which no ranking of this form can reach.
+
+List length is fixed per week type (0 / 3 / 6 / 10), not chosen from the
+model's probabilities. An expected-score rule was tried and rejected in a
+revision pass: choosing k to maximise the expected score under the model's
+probabilities and an empirical per-band breakout count scored 6.450/12 in
+leave-one-out checks against 6.742 for the fixed rule, because the fitted
+probabilities are badly under-confident (the top pick of a quiet week is
+given ~0.14 while the top three are right two times in three), so the rule
+cut lists short exactly where an extra pick would have paid. The fixed
+rule stays until a calibrated probability is available.
 """
 
 import json
@@ -36,30 +55,34 @@ import sys
 
 # Logistic-regression weights fitted on the kit's 12 practice snapshots
 # (2,325 eligible games, 68 breakouts; L2 = 1.0, 400 gradient steps).
-BIAS = -3.922888
+# The two relative features (slope14_rel, log_last3_rel) are added in
+# picks_for, after the week's median log level is known.
+BIAS = -3.313673
 WEIGHTS = {
-    "log_last3": 0.354369,
-    "log_med3": 0.097546,
-    "slope14": 0.324979,
-    "slope7": 0.038099,
-    "proj10": 0.184346,
-    "r3": -0.097575,
-    "r7": -0.003127,
-    "spike3": 0.092316,
-    "min3_ratio": 0.081866,
-    "last_over_max3": 0.235789,
-    "med3_ratio": -0.196371,
-    "up_days7": 0.257506,
-    "cv3": 0.039483,
-    "fav": 0.258331,
-    "sess": 0.165084,
-    "log_age": -0.20832,
-    "need": -0.048199,
-    "launch": 0.184235,
-    "launch_decline": 0.037106,
-    "wk_med_slope": 0.206204,
-    "wk_frac_grow": 0.193178,
-    "wk_plat_ratio": 0.149556,
+    "log_last3": 0.223611,
+    "log_med3": 0.00795,
+    "slope14": 0.19318,
+    "slope7": -0.015069,
+    "proj10": 0.081538,
+    "r3": -0.080393,
+    "r7": -0.028459,
+    "spike3": 0.06297,
+    "min3_ratio": 0.074177,
+    "last_over_max3": 0.170434,
+    "med3_ratio": -0.163688,
+    "up_days7": 0.188755,
+    "cv3": 0.021288,
+    "fav": 0.195258,
+    "sess": 0.108524,
+    "log_age": -0.130748,
+    "need": 0.066825,
+    "launch": 0.153505,
+    "launch_decline": 0.046246,
+    "wk_med_slope": 0.163693,
+    "wk_frac_grow": 0.12885,
+    "wk_plat_ratio": 0.11388,
+    "slope14_rel": 0.175595,
+    "log_last3_rel": 0.208711,
 }
 MEANS = {
     "log_last3": 4.712229,
@@ -84,6 +107,8 @@ MEANS = {
     "wk_med_slope": 0.002155,
     "wk_frac_grow": 0.252903,
     "wk_plat_ratio": 1.433299,
+    "slope14_rel": 0.012087,
+    "log_last3_rel": -0.098662,
 }
 SDS = {
     "log_last3": 1.546112,
@@ -108,6 +133,8 @@ SDS = {
     "wk_med_slope": 0.012724,
     "wk_frac_grow": 0.092613,
     "wk_plat_ratio": 0.460345,
+    "slope14_rel": 0.091722,
+    "log_last3_rel": 1.548104,
 }
 
 
@@ -151,7 +178,9 @@ def week_stats(games):
 
 
 def game_features(g, wk):
-    """The 22 features the fitted model reads for one game."""
+    """The 22 base features the fitted model reads for one game. The two
+    relative features (slope14_rel, log_last3_rel) are added in picks_for,
+    once the week's median log level is known."""
     dv = list(g["daily_visits"]) or [0]
     n = len(dv)
     w3 = min(3, n)
@@ -223,12 +252,17 @@ def picks_for(snapshot):
         k = 10  # viral week: 11-18 breakouts
     if k == 0:
         return []
+    elig = [g for g in games if g["visits"] < 25000]
+    feats = {g["id"]: game_features(g, wk) for g in elig}
+    # The two relative features need the week's median log level first.
+    med_log = (statistics.median([f["log_last3"] for f in feats.values()])
+               if feats else 0.0)
     scored = []
-    for g in games:
-        if g["visits"] >= 25000:
-            continue
-        feats = game_features(g, wk)
-        scored.append((breakout_prob(feats), g["id"]))
+    for g in elig:
+        f = feats[g["id"]]
+        f["slope14_rel"] = f["slope14"] - wk["med_slope"]
+        f["log_last3_rel"] = f["log_last3"] - med_log
+        scored.append((breakout_prob(f), g["id"]))
     scored.sort(key=lambda t: (-t[0], t[1]))
     return [gid for _, gid in scored[:k]]
 
